@@ -21,6 +21,38 @@ function validNIB($nib) {
     return strlen($d) === 13 && !nomorAsal($d);
 }
 
+// ===== FUNGSI KOORDINAT OTOMATIS DARI LOKASI/ALAMAT =====
+function cariKoordinatAlamat($alamat) {
+    $alamat = trim($alamat);
+    if ($alamat === '') {
+        return ['lat' => null, 'lng' => null];
+    }
+
+    $url = "https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=id&q=" . urlencode($alamat);
+    $opts = [
+        "http" => [
+            "method"  => "GET",
+            "timeout" => 5,
+            "header"  => "User-Agent: JMTOTicketing/1.0\r\n"
+        ]
+    ];
+
+    $context  = stream_context_create($opts);
+    $response = @file_get_contents($url, false, $context);
+
+    if ($response !== false) {
+        $json = json_decode($response, true);
+        if (!empty($json[0]['lat']) && !empty($json[0]['lon'])) {
+            return [
+                'lat' => (float)$json[0]['lat'],
+                'lng' => (float)$json[0]['lon']
+            ];
+        }
+    }
+
+    return ['lat' => null, 'lng' => null];
+}
+
 // Proteksi Halaman
 if (!isset($_SESSION["loggedin"]) || $_SESSION["loggedin"] !== true) {
     header("Location: ../login.php");
@@ -85,6 +117,11 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
                 move_uploaded_file($_FILES['logo']['tmp_name'], $upload_dir . $logo_filename);
             }
 
+            // Cari koordinat otomatis dari alamat/lokasi mitra
+            $koordinat = cariKoordinatAlamat(trim($_POST["lokasi"] ?? ""));
+            $lat_val   = ($koordinat['lat'] !== null) ? mysqli_real_escape_string($conn, (string)$koordinat['lat']) : NULL;
+            $lng_val   = ($koordinat['lng'] !== null) ? mysqli_real_escape_string($conn, (string)$koordinat['lng']) : NULL;
+
             // Deteksi kolom yang tersedia di tabel mitra
             $existing_cols = [];
             $res_cols = mysqli_query($conn, "SHOW COLUMNS FROM mitra");
@@ -100,6 +137,8 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
                 'nama_mitra'     => $nama_mitra,
                 'kategori_mitra' => $kategori_mitra,
                 'alamat'         => $lokasi,
+                'latitude'       => $lat_val,
+                'longitude'      => $lng_val,
                 'telepon_mitra'  => $no_telp,
                 'email_mitra'    => $email,
                 'logo_mitra'     => $logo_filename,
@@ -285,7 +324,8 @@ input.valid { border-color: #16a34a !important; }
 </div>
 <div class="form-group-custom">
 <label for="lokasi">Lokasi</label>
-<input type="text" id="lokasi" name="lokasi" placeholder="Masukkan lokasi" autocomplete="off">
+<input type="text" id="lokasi" name="lokasi" placeholder="Contoh: Jl. Lodan Timur No. 7, Jakarta Utara" autocomplete="off">
+<small class="field-hint">Tulis alamat lengkap beserta kota/kabupaten agar lokasi mudah terdeteksi di peta (contoh: Jl. Tol Jagorawi KM 4, Jakarta Timur).</small>
 </div>
 <div class="form-group-custom">
 <label for="no_telp">Nomor Telepon</label>
