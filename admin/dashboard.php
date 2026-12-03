@@ -15,8 +15,247 @@ if (!isset($_SESSION["loggedin"]) || $_SESSION["loggedin"] !== true) {
     exit();
 }
 
+// Helper Koordinat Wilayah
+function deteksiKoordinatWilayah($teks) {
+    $s = strtolower((string)$teks);
+    $wilayah = [
+        // Jakarta Selatan (termasuk Taman Literasi & Blok M)
+        'taman literasi'   => [-6.2435, 106.7984],
+        'literasi'         => [-6.2435, 106.7984],
+        'blok m'           => [-6.2442, 106.7998],
+        'kebayoran baru'   => [-6.2398, 106.7992],
+        'kebayoran'        => [-6.2442, 106.7998],
+        'jakarta selatan'  => [-6.2615, 106.8106],
+        'jaksel'           => [-6.2615, 106.8106],
+
+        // Area & wilayah Jakarta / Jabodetabek lainnya
+        'ancol'            => [-6.1255, 106.8365],
+        'ragunan'          => [-6.3125, 106.8202],
+        'tmii'             => [-6.3024, 106.8866],
+        'taman mini'       => [-6.3024, 106.8866],
+        'gbk'              => [-6.2185, 106.8027],
+        'gelora bung karno'=> [-6.2185, 106.8027],
+        'senayan'          => [-6.2259, 106.8003],
+        'bekasi'           => [-6.2383, 106.9756],
+        'jakarta timur'    => [-6.2250, 106.9004],
+        'jakarta utara'    => [-6.1214, 106.9004],
+        'jakarta pusat'    => [-6.1862, 106.8341],
+        'jakarta barat'    => [-6.1683, 106.7588],
+        'jakarta'          => [-6.2088, 106.8456],
+
+        // Wilayah luar Jakarta
+        'nusa dua'         => [-8.8005, 115.2333],
+        'denpasar'         => [-8.6705, 115.2126],
+        'badung'           => [-8.5819, 115.1771],
+        'bali'             => [-8.4095, 115.1889],
+        'medan'            => [3.5952, 98.6722],
+        'samosir'          => [2.6845, 98.8568],
+        'sumatra'          => [0.7893, 101.4431],
+        'sumatera'         => [0.7893, 101.4431],
+        'balikpapan'       => [-1.2379, 116.8529],
+        'samarinda'        => [-0.5022, 117.1536],
+        'kalimantan'       => [-0.7893, 113.9213],
+    ];
+    foreach ($wilayah as $kunci => $koor) {
+        if (strpos($s, $kunci) !== false) {
+            return $koor;
+        }
+    }
+    return null;
+}
+
+// Helper Ambil Data Sebaran & Performa Ticketing per Area (Bisa dipakai awal & saat AJAX Filter)
+function ambilDataSebaranMitra($conn, $filters = []) {
+    $existing_mitra_cols = [];
+    $res_mcols = mysqli_query($conn, "SHOW COLUMNS FROM mitra");
+    if ($res_mcols) {
+        while ($c = mysqli_fetch_assoc($res_mcols)) {
+            $existing_mitra_cols[] = $c['Field'];
+        }
+    }
+
+    $has_alamat = in_array('alamat', $existing_mitra_cols, true);
+    $has_lat    = in_array('latitude', $existing_mitra_cols, true);
+    $has_lng    = in_array('longitude', $existing_mitra_cols, true);
+
+    $select_extra = [];
+    $group_extra  = [];
+    if ($has_alamat) { $select_extra[] = "m.alamat";    $group_extra[] = "m.alamat"; }
+    if ($has_lat)    { $select_extra[] = "m.latitude";  $group_extra[] = "m.latitude"; }
+    if ($has_lng)    { $select_extra[] = "m.longitude"; $group_extra[] = "m.longitude"; }
+
+    $extra_sql_select = $select_extra ? (", " . implode(", ", $select_extra)) : "";
+    $extra_sql_group  = $group_extra  ? (", " . implode(", ", $group_extra))  : "";
+
+    // Kondisi transaksi mengikuti filter jika ada, default ke total akumulasi + hari ini
+    $trx_conds = ["t.status_transaksi = 'Berhasil'"];
+    $is_filtered = false;
+
+    if (!empty($filters['dari']) && preg_match('/^\d{4}-\d{2}-\d{2}$/', $filters['dari'])) {
+        $dari_esc = mysqli_real_escape_string($conn, $filters['dari']);
+        $trx_conds[] = "DATE(t.waktu_transaksi) >= '$dari_esc'";
+        $is_filtered = true;
+    }
+    if (!empty($filters['sampai']) && preg_match('/^\d{4}-\d{2}-\d{2}$/', $filters['sampai'])) {
+        $sampai_esc = mysqli_real_escape_string($conn, $filters['sampai']);
+        $trx_conds[] = "DATE(t.waktu_transaksi) <= '$sampai_esc'";
+        $is_filtered = true;
+    }
+
+    $trx_join_cond = implode(" AND ", $trx_conds);
+
+    // Filter mitra/area/lokasi
+    $where_mitra = ["(m.status_mitra = 'Aktif' OR m.status_mitra IS NULL)"];
+    if (!empty($filters['kategori'])) {
+        $kat_esc = mysqli_real_escape_string($conn, $filters['kategori']);
+        $where_mitra[] = "m.kategori_mitra = '$kat_esc'";
+    }
+    if (!empty($filters['mitra'])) {
+        $mtr_esc = mysqli_real_escape_string($conn, $filters['mitra']);
+        $where_mitra[] = "m.nama_mitra = '$mtr_esc'";
+    }
+    if (!empty($filters['area'])) {
+        $area_esc = mysqli_real_escape_string($conn, $filters['area']);
+        $where_mitra[] = "a.nama_area = '$area_esc'";
+    }
+    if (!empty($filters['lokasi'])) {
+        $lok_esc = mysqli_real_escape_string($conn, $filters['lokasi']);
+        $where_mitra[] = "a.nama_lokasi = '$lok_esc'";
+    }
+    $where_sql = "WHERE " . implode(" AND ", $where_mitra);
+
+    $koordinat_default = [
+        'MTR 001' => [-6.3024, 106.8866],
+        'MTR-001' => [-6.3024, 106.8866],
+        'MTR 002' => [-6.1255, 106.8365],
+        'MTR-002' => [-6.1255, 106.8365],
+        'MTR 003' => [-8.8005, 115.2333],
+        'MTR-003' => [-8.8005, 115.2333],
+        'MTR 005' => [-6.2383, 106.9756],
+        'MTR-005' => [-6.2383, 106.9756],
+        'MTR 006' => [-6.2250, 106.9004],
+        'MTR-006' => [-6.2250, 106.9004],
+    ];
+
+    // Data dirinci per Area (nama area saja, digabung per nama_area & mitra)
+    $query_performa_area = "SELECT 
+                                a.nama_area,
+                                GROUP_CONCAT(DISTINCT a.nama_lokasi ORDER BY a.nama_lokasi SEPARATOR ', ') AS daftar_lokasi,
+                                COALESCE(m.kode_mitra, '') AS kode_mitra,
+                                COALESCE(m.nama_mitra, 'Tanpa Mitra') AS nama_mitra
+                                $extra_sql_select,
+                                COUNT(DISTINCT p.id_perangkat) AS total_perangkat,
+                                COUNT(DISTINCT CASE WHEN p.status_perangkat = 'Nonaktif' THEN p.id_perangkat END) AS perangkat_nonaktif
+                            FROM area_lokasi a
+                            LEFT JOIN mitra m ON COALESCE(NULLIF(a.kode_mitra, ''), a.id_mitra) = m.kode_mitra
+                            LEFT JOIN perangkat p ON p.id_area = a.id_area
+                            $where_sql
+                            GROUP BY a.nama_area, m.kode_mitra, m.nama_mitra $extra_sql_group
+                            ORDER BY a.nama_area ASC";
+
+    $sql_trx_area = "SELECT 
+                        a.nama_area,
+                        COALESCE(m.kode_mitra, '') AS kode_mitra,
+                        COUNT(t.id_transaksi) AS jml_tiket,
+                        COALESCE(SUM(t.nominal), 0) AS total_pendapatan,
+                        COUNT(CASE WHEN DATE(t.waktu_transaksi) = CURDATE() THEN 1 END) AS tiket_today
+                     FROM area_lokasi a
+                     LEFT JOIN mitra m ON COALESCE(NULLIF(a.kode_mitra, ''), a.id_mitra) = m.kode_mitra
+                     LEFT JOIN transaksi t ON t.id_area = a.id_area AND $trx_join_cond
+                     $where_sql
+                     GROUP BY a.nama_area, m.kode_mitra";
+
+    $map_trx_area = [];
+    $res_ta = mysqli_query($conn, $sql_trx_area);
+    if ($res_ta) {
+        while ($ta = mysqli_fetch_assoc($res_ta)) {
+            $key_area = $ta['nama_area'] . '|' . $ta['kode_mitra'];
+            $map_trx_area[$key_area] = [
+                'jml_tiket'        => (int)$ta['jml_tiket'],
+                'total_pendapatan' => (float)$ta['total_pendapatan'],
+                'tiket_today'      => (int)$ta['tiket_today'],
+            ];
+        }
+    }
+
+    $label_waktu = $is_filtered ? 'Periode dipilih' : 'Akumulasi';
+    $areas = [];
+    $res_area = mysqli_query($conn, $query_performa_area);
+    if ($res_area) {
+        while ($ar = mysqli_fetch_assoc($res_area)) {
+            $kode_m     = (string)$ar['kode_mitra'];
+            $nama_area  = trim((string)($ar['nama_area'] ?? 'Area'));
+            $lok_txt    = trim((string)($ar['daftar_lokasi'] ?? ''));
+            $nama_mitra = trim((string)($ar['nama_mitra'] ?? 'Tanpa Mitra'));
+            $alamat_txt = trim((string)($ar['alamat'] ?? ''));
+            $nonaktif   = (int)($ar['perangkat_nonaktif'] ?? 0);
+            $total_dev  = (int)($ar['total_perangkat'] ?? 0);
+
+            $key_area      = $nama_area . '|' . $kode_m;
+            $stat_a        = $map_trx_area[$key_area] ?? ['jml_tiket' => 0, 'total_pendapatan' => 0, 'tiket_today' => 0];
+            $tiket_utama   = $stat_a['jml_tiket'];
+            $pend_utama    = $stat_a['total_pendapatan'];
+            $tiket_today_f = number_format($stat_a['tiket_today'], 0, ',', '.');
+
+            if ($nonaktif >= 2) {
+                $status_warna  = 'red';
+                $status_device = "{$nonaktif} perangkat gangguan";
+            } elseif ($nonaktif === 1) {
+                $status_warna  = 'yellow';
+                $status_device = "1 perangkat perhatian";
+            } elseif ($total_dev === 0) {
+                $status_warna  = 'green';
+                $status_device = "Belum ada perangkat";
+            } else {
+                $status_warna  = 'green';
+                $status_device = "Perangkat normal";
+            }
+
+            // Prioritaskan deteksi nama area & lokasi terlebih dahulu, lalu alamat mitra, lalu koordinat mitra/DB
+            $koor_area   = deteksiKoordinatWilayah($nama_area . ' ' . $lok_txt);
+            $koor_alamat = deteksiKoordinatWilayah($alamat_txt);
+            $lat_db      = ($has_lat && isset($ar['latitude']) && $ar['latitude'] !== null && $ar['latitude'] !== '')
+                ? (float)$ar['latitude'] : null;
+            $lng_db      = ($has_lng && isset($ar['longitude']) && $ar['longitude'] !== null && $ar['longitude'] !== '')
+                ? (float)$ar['longitude'] : null;
+
+            $lat = $koor_area[0] ?? ($koor_alamat[0] ?? ($lat_db ?? ($koordinat_default[$kode_m][0] ?? null)));
+            $lng = $koor_area[1] ?? ($koor_alamat[1] ?? ($lng_db ?? ($koordinat_default[$kode_m][1] ?? null)));
+
+            $pend_fmt   = 'Rp ' . number_format($pend_utama, 0, ',', '.');
+            $judul_area = $nama_area;
+            $keterangan = "{$nama_mitra} · {$pend_fmt} ({$label_waktu}) · Hari ini {$tiket_today_f} tiket · {$status_device}";
+
+            $areas[] = [
+                'id_key'        => $key_area,
+                'kode_mitra'    => $kode_m,
+                'nama_area'     => $nama_area,
+                'judul_area'    => $judul_area,
+                'nama_mitra'    => $nama_mitra,
+                'lokasi'        => $lok_txt,
+                'lat'           => $lat,
+                'lng'           => $lng,
+                'status'        => $status_warna,
+                'status_device' => $status_device,
+                'tiket_badge'   => number_format($tiket_utama, 0, ',', '.') . ' Tiket',
+                'tiket_angka'   => $tiket_utama,
+                'pendapatan_rp' => $pend_fmt,
+                'keterangan'    => $keterangan
+            ];
+        }
+
+        usort($areas, function ($a, $b) {
+            return $b['tiket_angka'] <=> $a['tiket_angka'];
+        });
+    }
+
+    return [
+        'areas' => $areas
+    ];
+}
+
 // =========================================================================
-// HANDLER AJAX UNTUK FILTER GRAFIK & KPI (TANPA FILE TERPISAH)
+// HANDLER AJAX UNTUK FILTER GRAFIK, KPI & SEBARAN AREA
 // =========================================================================
 if (isset($_GET['ajax']) && $_GET['ajax'] == '1') {
     header('Content-Type: application/json; charset=utf-8');
@@ -57,7 +296,6 @@ if (isset($_GET['ajax']) && $_GET['ajax'] == '1') {
 
     $where_sql = "WHERE " . implode(" AND ", $where);
 
-    // JOIN fleksibel (mendukung kode_mitra maupun id_mitra di tabel area_lokasi)
     $join_sql = "FROM transaksi t
                  LEFT JOIN area_lokasi a ON t.id_area = a.id_area
                  LEFT JOIN mitra m ON COALESCE(NULLIF(a.kode_mitra, ''), a.id_mitra) = m.kode_mitra";
@@ -74,7 +312,7 @@ if (isset($_GET['ajax']) && $_GET['ajax'] == '1') {
     $res_kpi = mysqli_query($conn, $sql_kpi);
     $kpi_row = $res_kpi ? mysqli_fetch_assoc($res_kpi) : [];
 
-    // 2. Data statis per jam (00 - 23)
+    // 2. Data per jam (00 - 23)
     $traffic_jam    = array_fill(0, 24, 0);
     $pendapatan_jam = array_fill(0, 24, 0.0);
 
@@ -101,7 +339,7 @@ if (isset($_GET['ajax']) && $_GET['ajax'] == '1') {
         }
     }
 
-    // 3. Data statis per bulan (Jan - Des)
+    // 3. Data per bulan (Jan - Des)
     $bulan_traffic    = array_fill(0, 12, 0);
     $bulan_pendapatan = array_fill(0, 12, 0.0);
 
@@ -124,6 +362,16 @@ if (isset($_GET['ajax']) && $_GET['ajax'] == '1') {
         }
     }
 
+    // 4. Data sebaran & performa area ikut terfilter
+    $sebaran_filtered = ambilDataSebaranMitra($conn, [
+        'dari'     => $dari,
+        'sampai'   => $sampai,
+        'kategori' => $kategori,
+        'mitra'    => $mitra,
+        'area'     => $area,
+        'lokasi'   => $lokasi,
+    ]);
+
     echo json_encode([
         'stats' => [
             'transaksi'  => number_format((int)($kpi_row['total_trx'] ?? 0), 0, ',', '.'),
@@ -135,7 +383,8 @@ if (isset($_GET['ajax']) && $_GET['ajax'] == '1') {
         'traffic'          => array_values($traffic_jam),
         'pendapatan'       => array_values($pendapatan_jam),
         'bulan_traffic'    => array_values($bulan_traffic),
-        'bulan_pendapatan' => array_values($bulan_pendapatan)
+        'bulan_pendapatan' => array_values($bulan_pendapatan),
+        'sebaran'          => $sebaran_filtered
     ]);
     exit();
 }
@@ -163,11 +412,51 @@ $res_cctv = mysqli_query($conn, "SELECT COUNT(*) AS jml FROM perangkat WHERE jen
 $total_cctv = (int)mysqli_fetch_assoc($res_cctv)['jml'];
 
 // =========================================================================
-// 2. QUERY OPSI DROPDOWN FILTER DARI DATABASE
+// 2. QUERY OPSI DROPDOWN FILTER & RELASI BERTINGKAT DARI DATABASE
 // =========================================================================
-$opt_mitra  = mysqli_query($conn, "SELECT DISTINCT nama_mitra, kategori_mitra FROM mitra ORDER BY nama_mitra ASC");
-$opt_area   = mysqli_query($conn, "SELECT DISTINCT nama_area FROM area_lokasi ORDER BY nama_area ASC");
-$opt_lokasi = mysqli_query($conn, "SELECT DISTINCT nama_lokasi FROM area_lokasi ORDER BY nama_lokasi ASC");
+$opt_mitra_rows = [];
+$res_opt_mitra  = mysqli_query($conn, "SELECT DISTINCT nama_mitra, kategori_mitra FROM mitra WHERE status_mitra = 'Aktif' OR status_mitra IS NULL ORDER BY nama_mitra ASC");
+if ($res_opt_mitra) {
+    while ($m = mysqli_fetch_assoc($res_opt_mitra)) {
+        $opt_mitra_rows[] = $m;
+    }
+}
+
+$opt_area   = [];
+$opt_lokasi = [];
+$relasi_area_lokasi = [];
+
+$sql_relasi = "SELECT DISTINCT
+                   a.nama_area,
+                   a.nama_lokasi,
+                   COALESCE(m.nama_mitra, '') AS nama_mitra,
+                   COALESCE(m.kategori_mitra, '') AS kategori_mitra
+               FROM area_lokasi a
+               LEFT JOIN mitra m ON COALESCE(NULLIF(a.kode_mitra, ''), a.id_mitra) = m.kode_mitra
+               WHERE (m.status_mitra = 'Aktif' OR m.status_mitra IS NULL)
+               ORDER BY a.nama_area ASC, a.nama_lokasi ASC";
+$res_relasi = mysqli_query($conn, $sql_relasi);
+if ($res_relasi) {
+    while ($r = mysqli_fetch_assoc($res_relasi)) {
+        $na = trim((string)($r['nama_area'] ?? ''));
+        $nl = trim((string)($r['nama_lokasi'] ?? ''));
+        $nm = trim((string)($r['nama_mitra'] ?? ''));
+        $km = trim((string)($r['kategori_mitra'] ?? ''));
+
+        if ($na !== '' && !in_array($na, $opt_area, true)) {
+            $opt_area[] = $na;
+        }
+        if ($nl !== '' && !in_array($nl, $opt_lokasi, true)) {
+            $opt_lokasi[] = $nl;
+        }
+        $relasi_area_lokasi[] = [
+            'area'     => $na,
+            'lokasi'   => $nl,
+            'mitra'    => $nm,
+            'kategori' => $km,
+        ];
+    }
+}
 
 // =========================================================================
 // 3. QUERY DATASET GRAFIK PER AREA (SUMBU X = NAMA AREA)
@@ -208,142 +497,9 @@ for ($i = 0; $i <= 23; $i++) {
 $bulan_nama = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
 
 // =========================================================================
-// 5. QUERY SEBARAN MITRA & STATUS MITRA (PIN PETA + DAFTAR 2 BARIS)
+// 5. QUERY SEBARAN & PERFORMA TICKETING PER AREA
 // =========================================================================
-$existing_mitra_cols = [];
-$res_mcols = mysqli_query($conn, "SHOW COLUMNS FROM mitra");
-if ($res_mcols) {
-    while ($c = mysqli_fetch_assoc($res_mcols)) {
-        $existing_mitra_cols[] = $c['Field'];
-    }
-}
-
-$has_alamat = in_array('alamat', $existing_mitra_cols, true);
-$has_lat    = in_array('latitude', $existing_mitra_cols, true);
-$has_lng    = in_array('longitude', $existing_mitra_cols, true);
-
-$select_extra = [];
-$group_extra  = [];
-if ($has_alamat) { $select_extra[] = "m.alamat";    $group_extra[] = "m.alamat"; }
-if ($has_lat)    { $select_extra[] = "m.latitude";  $group_extra[] = "m.latitude"; }
-if ($has_lng)    { $select_extra[] = "m.longitude"; $group_extra[] = "m.longitude"; }
-
-$extra_sql_select = $select_extra ? (", " . implode(", ", $select_extra)) : "";
-$extra_sql_group  = $group_extra  ? (", " . implode(", ", $group_extra))  : "";
-
-$query_sebaran_mitra = "SELECT 
-                            m.kode_mitra,
-                            m.nama_mitra,
-                            m.kategori_mitra
-                            $extra_sql_select,
-                            GROUP_CONCAT(DISTINCT a.nama_area ORDER BY a.nama_area SEPARATOR ', ') AS daftar_area,
-                            COUNT(DISTINCT p.id_perangkat) AS total_perangkat,
-                            SUM(CASE WHEN p.status_perangkat = 'Nonaktif' THEN 1 ELSE 0 END) AS perangkat_nonaktif,
-                            COUNT(DISTINCT CASE WHEN DATE(t.waktu_transaksi) = CURDATE() AND t.status_transaksi = 'Berhasil' THEN t.id_transaksi END) AS tiket_hari_ini
-                        FROM mitra m
-                        LEFT JOIN area_lokasi a ON COALESCE(NULLIF(a.kode_mitra, ''), a.id_mitra) = m.kode_mitra
-                        LEFT JOIN perangkat p ON p.id_area = a.id_area
-                        LEFT JOIN transaksi t ON t.id_area = a.id_area
-                        WHERE m.status_mitra = 'Aktif' OR m.status_mitra IS NULL
-                        GROUP BY m.kode_mitra, m.nama_mitra, m.kategori_mitra $extra_sql_group
-                        ORDER BY m.nama_mitra ASC";
-
-// Koordinat acuan per kode mitra
-$koordinat_default = [
-    'MTR 001' => [-6.3024, 106.8866],
-    'MTR-001' => [-6.3024, 106.8866], // Jakarta Timur
-    'MTR 002' => [-6.1255, 106.8365],
-    'MTR-002' => [-6.1255, 106.8365], // Ancol, Jakarta Utara
-    'MTR-003' => [-8.8005, 115.2333], // Nusa Dua, Badung, Bali
-    'MTR-005' => [-6.2383, 106.9756], // Bekasi
-    'MTR-006' => [-6.2250, 106.9004], // Jakarta Timur
-];
-
-// Fallback otomatis berdasarkan kata kunci wilayah/alamat jika koordinat belum tersimpan
-function deteksiKoordinatWilayah($teks) {
-    $s = strtolower((string)$teks);
-    $wilayah = [
-        'nusa dua'      => [-8.8005, 115.2333],
-        'denpasar'      => [-8.6705, 115.2126],
-        'badung'        => [-8.5819, 115.1771],
-        'bali'          => [-8.4095, 115.1889],
-        'medan'         => [3.5952, 98.6722],
-        'samosir'       => [2.6845, 98.8568],
-        'sumatra'       => [0.7893, 101.4431],
-        'sumatera'      => [0.7893, 101.4431],
-        'balikpapan'    => [-1.2379, 116.8529],
-        'samarinda'     => [-0.5022, 117.1536],
-        'kalimantan'    => [-0.7893, 113.9213],
-        'bekasi'        => [-6.2383, 106.9756],
-        'ancol'         => [-6.1255, 106.8365],
-        'ragunan'       => [-6.3125, 106.8202],
-        'tmii'          => [-6.3024, 106.8866],
-        'jakarta timur' => [-6.2250, 106.9004],
-        'jakarta utara' => [-6.1214, 106.9004],
-        'jakarta'       => [-6.2088, 106.8456],
-    ];
-    foreach ($wilayah as $kunci => $koor) {
-        if (strpos($s, $kunci) !== false) {
-            return $koor;
-        }
-    }
-    return null;
-}
-
-$sebaran_mitra = [];
-$res_sebaran   = mysqli_query($conn, $query_sebaran_mitra);
-
-if ($res_sebaran) {
-    while ($row = mysqli_fetch_assoc($res_sebaran)) {
-        $kode       = (string)$row['kode_mitra'];
-        $nonaktif   = (int)($row['perangkat_nonaktif'] ?? 0);
-        $tiket      = (int)($row['tiket_hari_ini'] ?? 0);
-        $area_txt   = trim((string)($row['daftar_area'] ?? ''));
-        $alamat_txt = trim((string)($row['alamat'] ?? ''));
-
-        if ($nonaktif >= 2) {
-            $status_warna = 'red';
-            $label_status = 'Gangguan';
-            $keterangan   = "{$nonaktif} perangkat nonaktif · {$tiket} tiket";
-        } elseif ($nonaktif === 1) {
-            $status_warna = 'yellow';
-            $label_status = 'Perhatian';
-            $keterangan   = "1 perangkat nonaktif · {$tiket} tiket";
-        } else {
-            $status_warna = 'green';
-            $label_status = 'Normal';
-            $keterangan   = "Semua perangkat aktif · {$tiket} tiket";
-        }
-
-        $lat_db = ($has_lat && isset($row['latitude']) && $row['latitude'] !== null && $row['latitude'] !== '')
-            ? (float)$row['latitude'] : null;
-        $lng_db = ($has_lng && isset($row['longitude']) && $row['longitude'] !== null && $row['longitude'] !== '')
-            ? (float)$row['longitude'] : null;
-
-        $koor_wilayah = deteksiKoordinatWilayah($alamat_txt . ' ' . $area_txt);
-
-        $lat = $lat_db ?? ($koordinat_default[$kode][0] ?? ($koor_wilayah[0] ?? null));
-        $lng = $lng_db ?? ($koordinat_default[$kode][1] ?? ($koor_wilayah[1] ?? null));
-
-        $sebaran_mitra[] = [
-            'kode'       => $kode,
-            'nama'       => $row['nama_mitra'],
-            'kategori'   => $row['kategori_mitra'] ?? '',
-            'alamat'     => $alamat_txt,
-            'area'       => $area_txt !== '' ? $area_txt : ($alamat_txt !== '' ? $alamat_txt : 'Belum ada area'),
-            'lat'        => $lat,
-            'lng'        => $lng,
-            'status'     => $status_warna,
-            'label'      => $label_status,
-            'keterangan' => $keterangan
-        ];
-    }
-
-    usort($sebaran_mitra, function ($a, $b) {
-        $prioritas = ['red' => 1, 'yellow' => 2, 'green' => 3];
-        return ($prioritas[$a['status']] ?? 9) <=> ($prioritas[$b['status']] ?? 9);
-    });
-}
+$sebaran_data = ambilDataSebaranMitra($conn);
 ?>
 <!DOCTYPE html>
 <html lang="id">
@@ -620,7 +776,7 @@ if ($res_sebaran) {
 
         .sebaran-grid {
             display: grid;
-            grid-template-columns: 1.65fr 1fr;
+            grid-template-columns: 1.55fr 1.1fr;
             gap: 22px;
             margin-top: 24px;
         }
@@ -642,7 +798,7 @@ if ($res_sebaran) {
         .sebaran-title-wrap {
             display: flex;
             align-items: center;
-            gap: 8px;
+            gap: 10px;
         }
         .sebaran-title {
             margin: 0;
@@ -662,16 +818,48 @@ if ($res_sebaran) {
             align-items: center;
             gap: 6px;
         }
-        .status-dot {
-            width: 10px;
-            height: 10px;
+
+        .sebaran-title-icon {
+            width: 34px;
+            height: 34px;
             border-radius: 50%;
-            display: inline-block;
+            background: #b9c8dc;
+            color: #334155;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 15px;
             flex-shrink: 0;
         }
-        .status-dot.green  { background: #16a34a; }
-        .status-dot.yellow { background: #eab308; }
-        .status-dot.red    { background: #dc2626; }
+
+        .legend-pin {
+            width: 12px;
+            height: 16px;
+            display: block;
+            flex-shrink: 0;
+        }
+
+        .custom-map-pin {
+            background: transparent !important;
+            border: none !important;
+        }
+        .custom-map-pin svg {
+            filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.35));
+            display: block;
+        }
+
+        .mitra-pin-badge {
+            width: 32px;
+            height: 32px;
+            border-radius: 50%;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+        }
+        .mitra-pin-badge.green  { background: #bbf7d0; }
+        .mitra-pin-badge.yellow { background: #fde68a; }
+        .mitra-pin-badge.red    { background: #fecaca; }
 
         #mapSebaranMitra {
             width: 100%;
@@ -708,7 +896,8 @@ if ($res_sebaran) {
         .mitra-status-item {
             display: flex;
             align-items: center;
-            gap: 12px;
+            justify-content: space-between;
+            gap: 10px;
             padding: 10px 14px;
             border-radius: 10px;
             cursor: pointer;
@@ -719,8 +908,8 @@ if ($res_sebaran) {
             transform: translateX(3px);
         }
         .mitra-status-item.green {
-            background: #ecfdf5;
-            border-color: #bbf7d0;
+            background: #f8fafc;
+            border-color: #e2e8f0;
         }
         .mitra-status-item.yellow {
             background: #fefce8;
@@ -729,6 +918,13 @@ if ($res_sebaran) {
         .mitra-status-item.red {
             background: #fef2f2;
             border-color: #fecaca;
+        }
+        .mitra-item-left {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            min-width: 0;
+            flex: 1;
         }
         .mitra-status-text {
             min-width: 0;
@@ -747,6 +943,16 @@ if ($res_sebaran) {
             color: #4b5563;
             line-height: 1.35;
             margin-top: 2px;
+        }
+        .mitra-tiket-badge {
+            flex-shrink: 0;
+            background: #004080;
+            color: #ffffff;
+            font-size: 11.5px;
+            font-weight: 600;
+            padding: 5px 10px;
+            border-radius: 20px;
+            white-space: nowrap;
         }
 
         @media (max-width: 992px) {
@@ -802,6 +1008,7 @@ if ($res_sebaran) {
                     <a href="daftarMitra.php">Mitra</a>
                     <a href="daftarPerangkat.php">Perangkat</a>
                     <a href="daftarVenue.php">Venue</a>
+                    <a href="daftarArea.php">Area</a>
                 </div>
             </div>
 
@@ -834,18 +1041,18 @@ if ($res_sebaran) {
                     <label>Mitra</label>
                     <select id="filterMitra">
                         <option value="">Pilih mitra</option>
-                        <?php while ($m = mysqli_fetch_assoc($opt_mitra)): ?>
+                        <?php foreach ($opt_mitra_rows as $m): ?>
                             <option value="<?= htmlspecialchars($m['nama_mitra']); ?>" data-kategori="<?= htmlspecialchars($m['kategori_mitra'] ?? ''); ?>"><?= htmlspecialchars($m['nama_mitra']); ?></option>
-                        <?php endwhile; ?>
+                        <?php endforeach; ?>
                     </select>
                 </div>
                 <div class="filter-group">
                     <label>Area</label>
                     <select id="filterArea">
                         <option value="">Pilih Area</option>
-                        <?php while ($a = mysqli_fetch_assoc($opt_area)): ?>
-                            <option value="<?= htmlspecialchars($a['nama_area']); ?>"><?= htmlspecialchars($a['nama_area']); ?></option>
-                        <?php endwhile; ?>
+                        <?php foreach ($opt_area as $a): ?>
+                            <option value="<?= htmlspecialchars($a); ?>"><?= htmlspecialchars($a); ?></option>
+                        <?php endforeach; ?>
                     </select>
                 </div>
             </div>
@@ -855,9 +1062,9 @@ if ($res_sebaran) {
                     <label>Lokasi</label>
                     <select id="filterLokasi">
                         <option value="">Pilih lokasi</option>
-                        <?php while ($l = mysqli_fetch_assoc($opt_lokasi)): ?>
-                            <option value="<?= htmlspecialchars($l['nama_lokasi']); ?>"><?= htmlspecialchars($l['nama_lokasi']); ?></option>
-                        <?php endwhile; ?>
+                        <?php foreach ($opt_lokasi as $l): ?>
+                            <option value="<?= htmlspecialchars($l); ?>"><?= htmlspecialchars($l); ?></option>
+                        <?php endforeach; ?>
                     </select>
                 </div>
                 <div class="filter-group">
@@ -894,13 +1101,13 @@ if ($res_sebaran) {
                 </div>
             </div>
 
-            <div class="stat-card">
+            <a href="daftarArea.php" class="stat-card clickable-card">
                 <div class="card-icon"><svg viewBox="0 0 48 48" fill="currentColor" aria-hidden="true"><mask id="mPin" maskUnits="userSpaceOnUse" x="-20" y="-20" width="90" height="90"><rect x="-20" y="-20" width="90" height="90" fill="#fff"/><circle cx="24" cy="16.5" r="5.4" fill="#000"/></mask><path d="M24 3C16.3 3 10 9.2 10 16.8 10 26.8 24 38 24 38S38 26.8 38 16.8C38 9.2 31.7 3 24 3z" mask="url(#mPin)"/><ellipse cx="24" cy="38" rx="18.5" ry="5.4" fill="none" stroke="currentColor" stroke-width="2"/></svg></div>
                 <div class="card-info">
                     <span class="card-label">Area</span>
                     <h2 class="card-value" id="statArea"><?= $total_area; ?></h2>
                 </div>
-            </div>
+            </a>
 
             <a href="daftarMitra.php" class="stat-card clickable-card">
                 <div class="card-icon"><svg viewBox="0 0 48 48" fill="currentColor" aria-hidden="true"><circle cx="12" cy="11" r="4.8"/><path d="M3.5 26c0-5 3.8-8 8.5-8s8.5 3 8.5 8z"/><circle cx="36" cy="31" r="4.8"/><path d="M27.5 46c0-5 3.8-8 8.5-8s8.5 3 8.5 8z"/><path d="M25 31A11 11 0 0 1 36 20M18 31A18 18 0 0 1 36 13" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round"/></svg></div>
@@ -972,18 +1179,27 @@ if ($res_sebaran) {
             </div>
         </section>
 
-        <!-- Sebaran Mitra & Status Mitra -->
+        <!-- Sebaran Area & Performa Ticketing Area -->
         <section class="sebaran-grid">
             <div class="sebaran-card">
                 <div class="sebaran-header">
                     <div class="sebaran-title-wrap">
-                        <i class="fa-solid fa-earth-asia" style="color: #004080;"></i>
-                        <h3 class="sebaran-title">Sebaran Mitra</h3>
+                        <span class="sebaran-title-icon"><i class="fa-solid fa-globe"></i></span>
+                        <h3 class="sebaran-title">Sebaran Area & Ticketing</h3>
                     </div>
                     <div class="sebaran-legend">
-                        <span class="legend-dot-item"><i class="status-dot green"></i> Normal</span>
-                        <span class="legend-dot-item"><i class="status-dot yellow"></i> Perhatian</span>
-                        <span class="legend-dot-item"><i class="status-dot red"></i> Gangguan</span>
+                        <span class="legend-dot-item">
+                            <svg class="legend-pin" viewBox="0 0 24 32" aria-hidden="true"><path d="M12 0C5.4 0 0 5.3 0 11.8 0 20.6 12 32 12 32s12-11.4 12-20.2C24 5.3 18.6 0 12 0z" fill="#16a34a"/><circle cx="12" cy="11.5" r="4.6" fill="#ffffff"/></svg>
+                            Normal
+                        </span>
+                        <span class="legend-dot-item">
+                            <svg class="legend-pin" viewBox="0 0 24 32" aria-hidden="true"><path d="M12 0C5.4 0 0 5.3 0 11.8 0 20.6 12 32 12 32s12-11.4 12-20.2C24 5.3 18.6 0 12 0z" fill="#eab308"/><circle cx="12" cy="11.5" r="4.6" fill="#ffffff"/></svg>
+                            Perhatian
+                        </span>
+                        <span class="legend-dot-item">
+                            <svg class="legend-pin" viewBox="0 0 24 32" aria-hidden="true"><path d="M12 0C5.4 0 0 5.3 0 11.8 0 20.6 12 32 12 32s12-11.4 12-20.2C24 5.3 18.6 0 12 0z" fill="#dc2626"/><circle cx="12" cy="11.5" r="4.6" fill="#ffffff"/></svg>
+                            Gangguan
+                        </span>
                     </div>
                 </div>
                 <div id="mapSebaranMitra"></div>
@@ -992,11 +1208,11 @@ if ($res_sebaran) {
             <div class="sebaran-card">
                 <div class="sebaran-header">
                     <div class="sebaran-title-wrap">
-                        <i class="fa-solid fa-angles-right" style="color: #004080;"></i>
-                        <h3 class="sebaran-title">Status Mitra</h3>
+                        <span class="sebaran-title-icon"><i class="fa-solid fa-location-dot"></i></span>
+                        <h3 class="sebaran-title">Performa Tiket Area</h3>
                     </div>
                 </div>
-                <input type="text" id="cariStatusMitra" class="search-mitra-box" placeholder="Cari Mitra...">
+                <input type="text" id="cariStatusMitra" class="search-mitra-box" placeholder="Cari Area, Lokasi, atau Mitra...">
                 <div id="daftarStatusMitra" class="status-mitra-list"></div>
             </div>
         </section>
@@ -1008,38 +1224,104 @@ function toggleDropdown(element) {
     element.parentElement.classList.toggle('active');
 }
 
-// ===== Filter bertingkat: Kategori Mitra -> Mitra =====
+// ===== Filter bertingkat: Kategori Mitra -> Mitra -> Area -> Lokasi =====
 const selKategori = document.getElementById('filterKategori');
 const selMitra    = document.getElementById('filterMitra');
+const selArea     = document.getElementById('filterArea');
+const selLokasi   = document.getElementById('filterLokasi');
 
 const semuaMitra = Array.from(selMitra.options)
     .filter(o => o.value !== '')
     .map(o => ({ nama: o.value, kategori: o.dataset.kategori || '' }));
 
-function updateOpsiMitra() {
-    const kat     = selKategori.value;
-    const dipilih = selMitra.value;
-    const hasil   = semuaMitra.filter(m => !kat || m.kategori === kat);
+const semuaArea   = Array.from(selArea.options)
+    .filter(o => o.value !== '')
+    .map(o => o.value);
 
-    selMitra.innerHTML = '';
+const semuaLokasi = Array.from(selLokasi.options)
+    .filter(o => o.value !== '')
+    .map(o => o.value);
+
+const relasiAreaLokasi = <?= json_encode($relasi_area_lokasi); ?>;
+
+function isiSelectOpsi(selectEl, items, defaultText, emptyText = '') {
+    const dipilih = selectEl.value;
+    selectEl.innerHTML = '';
 
     const placeholder = document.createElement('option');
     placeholder.value = '';
-    placeholder.textContent = (kat && hasil.length === 0) ? 'Tidak ada mitra di kategori ini' : 'Pilih mitra';
-    selMitra.appendChild(placeholder);
+    placeholder.textContent = (items.length === 0 && emptyText) ? emptyText : defaultText;
+    selectEl.appendChild(placeholder);
 
-    hasil.forEach(m => {
+    items.forEach(val => {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = val;
+        selectEl.appendChild(opt);
+    });
+
+    selectEl.value = items.includes(dipilih) ? dipilih : '';
+}
+
+function sinkronkanFilterBertingkat(source) {
+    const kat = selKategori.value;
+
+    // 1. Sinkronkan opsi Mitra berdasarkan Kategori Mitra
+    const mitraCocok = semuaMitra.filter(m => !kat || m.kategori === kat);
+    const dipilihMitra = selMitra.value;
+    selMitra.innerHTML = '';
+
+    const phMitra = document.createElement('option');
+    phMitra.value = '';
+    phMitra.textContent = (kat && mitraCocok.length === 0) ? 'Tidak ada mitra di kategori ini' : 'Pilih mitra';
+    selMitra.appendChild(phMitra);
+
+    mitraCocok.forEach(m => {
         const opt = document.createElement('option');
         opt.value = m.nama;
         opt.dataset.kategori = m.kategori;
         opt.textContent = m.nama;
         selMitra.appendChild(opt);
     });
+    selMitra.value = mitraCocok.some(m => m.nama === dipilihMitra) ? dipilihMitra : '';
 
-    selMitra.value = hasil.some(m => m.nama === dipilih) ? dipilih : '';
+    const mtrAktif = selMitra.value;
+
+    // 2. Sinkronkan opsi Area berdasarkan Kategori & Mitra
+    const barisArea = relasiAreaLokasi.filter(r => {
+        if (!r.area) return false;
+        if (kat && r.kategori !== kat) return false;
+        if (mtrAktif && r.mitra !== mtrAktif) return false;
+        return true;
+    });
+    const areaTersedia = (kat || mtrAktif)
+        ? [...new Set(barisArea.map(r => r.area))]
+        : semuaArea;
+    isiSelectOpsi(selArea, areaTersedia, 'Pilih Area', 'Tidak ada area tersedia');
+
+    const areAktif = selArea.value;
+
+    // 3. Sinkronkan opsi Lokasi berdasarkan Kategori, Mitra, dan Area
+    const barisLokasi = relasiAreaLokasi.filter(r => {
+        if (!r.lokasi) return false;
+        if (kat && r.kategori !== kat) return false;
+        if (mtrAktif && r.mitra !== mtrAktif) return false;
+        if (areAktif && r.area !== areAktif) return false;
+        return true;
+    });
+    const lokasiTersedia = (kat || mtrAktif || areAktif)
+        ? [...new Set(barisLokasi.map(r => r.lokasi))]
+        : semuaLokasi;
+
+    if (source === 'area') {
+        selLokasi.value = '';
+    }
+    isiSelectOpsi(selLokasi, lokasiTersedia, 'Pilih lokasi', 'Tidak ada lokasi tersedia');
 }
 
-selKategori.addEventListener('change', updateOpsiMitra);
+selKategori.addEventListener('change', () => sinkronkanFilterBertingkat('kategori'));
+selMitra.addEventListener('change', () => sinkronkanFilterBertingkat('mitra'));
+selArea.addEventListener('change', () => sinkronkanFilterBertingkat('area'));
 
 // DATASET DINAMIS DARI DATABASE MYSQL
 const initialStats = {
@@ -1049,6 +1331,8 @@ const initialStats = {
     mitra: "<?= $total_mitra; ?>",
     pendapatan: "Rp <?= number_format($total_pendapatan, 0, ',', '.'); ?>"
 };
+
+const initialSebaran = <?= json_encode($sebaran_data); ?>;
 
 const areaDataset = {
     labels: <?= json_encode($area_labels); ?>,
@@ -1337,10 +1621,10 @@ async function applyDashboardFilter() {
         params.set('sampai', range.to);
     }
 
-    const kat = document.getElementById('filterKategori').value;
-    const mtr = document.getElementById('filterMitra').value;
-    const are = document.getElementById('filterArea').value;
-    const lok = document.getElementById('filterLokasi').value;
+    const kat = selKategori.value;
+    const mtr = selMitra.value;
+    const are = selArea.value;
+    const lok = selLokasi.value;
     if (kat) params.set('kategori', kat);
     if (mtr) params.set('mitra', mtr);
     if (are) params.set('area', are);
@@ -1369,6 +1653,10 @@ async function applyDashboardFilter() {
         document.getElementById('statPendapatan').innerText = filteredData.stats.pendapatan;
     }
 
+    if (filteredData.sebaran && typeof window.updateSebaranMitra === 'function') {
+        window.updateSebaranMitra(filteredData.sebaran);
+    }
+
     periodLabel = rangePicker.label() || 'Semua Waktu';
     isFiltered = true;
     renderTrafficChart();
@@ -1376,11 +1664,11 @@ async function applyDashboardFilter() {
 }
 
 function resetDashboardFilter() {
-    document.getElementById('filterKategori').value = "";
-    updateOpsiMitra();
-    document.getElementById('filterMitra').value = "";
-    document.getElementById('filterArea').value = "";
-    document.getElementById('filterLokasi').value = "";
+    selKategori.value = "";
+    selMitra.value = "";
+    selArea.value = "";
+    selLokasi.value = "";
+    sinkronkanFilterBertingkat('reset');
     document.getElementById('filterPeriode').value = "";
     isFiltered   = false;
     filteredData = null;
@@ -1391,6 +1679,9 @@ function resetDashboardFilter() {
     document.getElementById('statArea').innerText       = initialStats.area;
     document.getElementById('statMitra').innerText      = initialStats.mitra;
     document.getElementById('statPendapatan').innerText = initialStats.pendapatan;
+    if (typeof window.updateSebaranMitra === 'function') {
+        window.updateSebaranMitra(initialSebaran);
+    }
     renderTrafficChart();
     renderPendapatanChart();
 }
@@ -1509,12 +1800,16 @@ const rangePicker = (function () {
     };
 })();
 
-// ===== Sebaran Mitra (Peta Pin Warna) & Status Mitra (2 Baris) =====
+// ===== Sebaran Area (Peta Pin Warna per Area) & Performa Ticketing Area =====
 (function () {
-    const dataSebaran = <?= json_encode($sebaran_mitra); ?>;
-    const listEl      = document.getElementById('daftarStatusMitra');
-    const searchEl    = document.getElementById('cariStatusMitra');
-    const mapEl       = document.getElementById('mapSebaranMitra');
+    const normalizeSebaran = raw => ({
+        areas: Array.isArray(raw && raw.areas) ? raw.areas : []
+    });
+
+    let sebaranState = normalizeSebaran(initialSebaran);
+    const listEl     = document.getElementById('daftarStatusMitra');
+    const searchEl   = document.getElementById('cariStatusMitra');
+    const mapEl      = document.getElementById('mapSebaranMitra');
 
     if (!listEl || !mapEl || typeof L === 'undefined') return;
 
@@ -1530,60 +1825,114 @@ const rangePicker = (function () {
         red:    '#dc2626'
     };
 
-    const markersByKode = {};
+    const markerLayer = L.layerGroup().addTo(map);
+    let markersByArea = {};
+
+    function pinSvg(color, w, h) {
+        return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 32" width="${w}" height="${h}">
+            <path d="M12 0C5.4 0 0 5.3 0 11.8 0 20.6 12 32 12 32s12-11.4 12-20.2C24 5.3 18.6 0 12 0z" fill="${color}"/>
+            <circle cx="12" cy="11.5" r="4.6" fill="#ffffff"/>
+        </svg>`;
+    }
 
     function buatPinIcon(status) {
-        const bg = pinWarna[status] || '#16a34a';
+        const warna = pinWarna[status] || '#16a34a';
         return L.divIcon({
             className: 'custom-map-pin',
-            html: `<div style="width:16px;height:16px;border-radius:50%;background:${bg};border:2.5px solid #ffffff;box-shadow:0 2px 6px rgba(0,0,0,0.35);"></div>`,
-            iconSize: [16, 16],
-            iconAnchor: [8, 8]
+            html: pinSvg(warna, 26, 34),
+            iconSize: [26, 34],
+            iconAnchor: [13, 34],
+            popupAnchor: [0, -30]
         });
     }
 
-    dataSebaran.forEach(item => {
-        if (typeof item.lat === 'number' && typeof item.lng === 'number') {
-            const alamatBaris = item.alamat ? `<span style="font-size:12px;">Alamat: ${item.alamat}</span><br>` : '';
-            const marker = L.marker([item.lat, item.lng], { icon: buatPinIcon(item.status) })
-                .addTo(map)
-                .bindPopup(
-                    `<strong>${item.nama}</strong><br>` +
-                    `<span style="font-size:12px;">Area: ${item.area}</span><br>` +
-                    alamatBaris +
-                    `<span style="font-size:12px;">${item.keterangan}</span>`
-                );
-            markersByKode[item.kode] = marker;
-        }
-    });
+    function hitungKoordinatTerpisah(areas) {
+        const usedCount = {};
+        return areas.map(item => {
+            if (typeof item.lat !== 'number' || typeof item.lng !== 'number') {
+                return { ...item, mapLat: null, mapLng: null };
+            }
+            const coordKey = `${item.lat.toFixed(4)},${item.lng.toFixed(4)}`;
+            const idx = usedCount[coordKey] || 0;
+            usedCount[coordKey] = idx + 1;
 
-    function renderList(items) {
+            if (idx === 0) {
+                return { ...item, mapLat: item.lat, mapLng: item.lng };
+            }
+            const angle = idx * 2.1;
+            const radius = 0.012 * Math.ceil(idx / 2);
+            return {
+                ...item,
+                mapLat: item.lat + Math.sin(angle) * radius,
+                mapLng: item.lng + Math.cos(angle) * radius
+            };
+        });
+    }
+
+    function renderMarkers(areas) {
+        markerLayer.clearLayers();
+        markersByArea = {};
+
+        const positionedAreas = hitungKoordinatTerpisah(areas);
+        const bounds = [];
+
+        positionedAreas.forEach(item => {
+            if (typeof item.mapLat === 'number' && typeof item.mapLng === 'number') {
+                const marker = L.marker([item.mapLat, item.mapLng], { icon: buatPinIcon(item.status) })
+                    .addTo(markerLayer)
+                    .bindPopup(
+                        `<div style="min-width:195px;">` +
+                        `<strong style="font-size:13px;color:#004080;">${item.judul_area}</strong><br>` +
+                        `<span style="font-size:11.5px;color:#64748b;">Mitra: ${item.nama_mitra}</span>` +
+                        `<hr style="margin:6px 0;border:0;border-top:1px solid #e2e8f0;">` +
+                        `<div style="font-size:12px;"><strong>${item.tiket_badge}</strong></div>` +
+                        `<div style="font-size:12px;">Pendapatan: <strong>${item.pendapatan_rp}</strong></div>` +
+                        `<div style="font-size:11px;color:#64748b;margin-top:2px;">Status: ${item.status_device}</div>` +
+                        `</div>`
+                    );
+                markersByArea[item.id_key] = marker;
+                bounds.push([item.mapLat, item.mapLng]);
+            }
+        });
+
+        if (bounds.length === 1) {
+            map.setView(bounds[0], 11);
+        } else if (bounds.length > 1) {
+            map.fitBounds(bounds, { padding: [36, 36], maxZoom: 12 });
+        }
+    }
+
+    function renderList(areas) {
         listEl.innerHTML = '';
-        if (!items.length) {
-            listEl.innerHTML = '<div style="font-size:12px;color:#6b7280;padding:8px 2px;">Mitra tidak ditemukan.</div>';
+        if (!areas.length) {
+            listEl.innerHTML = '<div style="font-size:12px;color:#6b7280;padding:8px 2px;">Area tidak ditemukan.</div>';
             return;
         }
 
-        items.forEach(item => {
+        areas.forEach(item => {
             const row = document.createElement('div');
             row.className = `mitra-status-item ${item.status}`;
             row.innerHTML = `
-                <i class="status-dot ${item.status}"></i>
-                <div class="mitra-status-text">
-                    <div class="mitra-status-nama">${item.nama}</div>
-                    <div class="mitra-status-sub">${item.keterangan}</div>
+                <div class="mitra-item-left">
+                    <span class="mitra-pin-badge ${item.status}">${pinSvg(pinWarna[item.status] || '#16a34a', 14, 18)}</span>
+                    <div class="mitra-status-text">
+                        <div class="mitra-status-nama">${item.judul_area}</div>
+                        <div class="mitra-status-sub">${item.keterangan}</div>
+                    </div>
                 </div>
+                <span class="mitra-tiket-badge">${item.tiket_badge}</span>
             `;
 
             row.addEventListener('click', () => {
-                const targetMarker = markersByKode[item.kode];
-                if (targetMarker && typeof item.lat === 'number' && typeof item.lng === 'number') {
-                    map.flyTo([item.lat, item.lng], 11);
+                const targetMarker = markersByArea[item.id_key];
+                if (targetMarker) {
+                    map.flyTo(targetMarker.getLatLng(), 12);
                     targetMarker.openPopup();
-                } else {
+                } else if (typeof item.lat === 'number' && typeof item.lng === 'number') {
+                    map.flyTo([item.lat, item.lng], 12);
                     L.popup()
-                        .setLatLng(map.getCenter())
-                        .setContent(`<strong>${item.nama}</strong><br><span style="font-size:12px;">Lokasi belum memiliki koordinat peta.</span>`)
+                        .setLatLng([item.lat, item.lng])
+                        .setContent(`<strong>${item.judul_area}</strong><br><span style="font-size:12px;">${item.keterangan}</span>`)
                         .openOn(map);
                 }
             });
@@ -1592,15 +1941,23 @@ const rangePicker = (function () {
         });
     }
 
-    renderList(dataSebaran);
+    window.updateSebaranMitra = function (newItems) {
+        sebaranState = normalizeSebaran(newItems);
+        renderMarkers(sebaranState.areas);
+        if (searchEl) searchEl.value = '';
+        renderList(sebaranState.areas);
+    };
+
+    renderMarkers(sebaranState.areas);
+    renderList(sebaranState.areas);
 
     if (searchEl) {
         searchEl.addEventListener('input', function () {
             const q = this.value.trim().toLowerCase();
-            const filtered = dataSebaran.filter(m =>
-                (m.nama || '').toLowerCase().includes(q) ||
-                (m.area || '').toLowerCase().includes(q) ||
-                (m.alamat || '').toLowerCase().includes(q)
+            const filtered = sebaranState.areas.filter(a =>
+                (a.nama_area || '').toLowerCase().includes(q) ||
+                (a.lokasi || '').toLowerCase().includes(q) ||
+                (a.nama_mitra || '').toLowerCase().includes(q)
             );
             renderList(filtered);
         });

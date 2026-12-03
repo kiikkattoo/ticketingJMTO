@@ -638,6 +638,7 @@ $logo_awal = !empty($data_form['logo_portal']) ? '../' . htmlspecialchars($data_
                     <a href="daftarMitra.php">Mitra</a>
                     <a href="daftarPerangkat.php">Perangkat</a>
                     <a href="daftarVenue.php" class="active-sub">Venue</a>
+                    <a href="daftarArea.php">Area</a>
                 </div>
             </div>
             <a href="../logout.php" class="menu-item logout"><i class="fa-solid fa-right-from-bracket icon"></i> Keluar</a>

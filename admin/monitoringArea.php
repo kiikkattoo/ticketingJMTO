@@ -47,27 +47,47 @@ $query_gate = "SELECT a.id_area, a.nama_area, a.nama_lokasi, a.nama_gate,
                       p.id_perangkat, p.nama_perangkat, p.jenis_perangkat, p.ip_address, p.status_perangkat, p.last_ping
                FROM area_lokasi a
                LEFT JOIN perangkat p ON a.id_area = p.id_area
-               ORDER BY a.nama_area ASC, a.nama_gate ASC, p.id_perangkat ASC";
+               ORDER BY a.nama_area ASC, a.nama_lokasi ASC, a.nama_gate ASC, p.id_perangkat ASC";
 $res_gate = mysqli_query($conn, $query_gate);
 
 $gate_list = [];
 $opt_area = [];
 $opt_lokasi = [];
 $opt_gate = [];
+$area_relasi = [];
 
 while ($row = mysqli_fetch_assoc($res_gate)) {
-    $id_area = $row['id_area'];
+    $id_area    = $row['id_area'];
+    $nama_area  = trim((string)($row['nama_area'] ?? ''));
+    $nama_lok   = trim((string)($row['nama_lokasi'] ?? ''));
+    $nama_gate  = trim((string)($row['nama_gate'] ?? ''));
 
-    if (!in_array($row['nama_area'], $opt_area)) $opt_area[] = $row['nama_area'];
-    if (!in_array($row['nama_lokasi'], $opt_lokasi)) $opt_lokasi[] = $row['nama_lokasi'];
-    if (!in_array($row['nama_gate'], $opt_gate)) $opt_gate[] = $row['nama_gate'];
+    if ($nama_area !== '' && !in_array($nama_area, $opt_area, true)) {
+        $opt_area[] = $nama_area;
+    }
+    if ($nama_lok !== '' && !in_array($nama_lok, $opt_lokasi, true)) {
+        $opt_lokasi[] = $nama_lok;
+    }
+    if ($nama_gate !== '' && !in_array($nama_gate, $opt_gate, true)) {
+        $opt_gate[] = $nama_gate;
+    }
+
+    if ($nama_area !== '') {
+        if (!isset($area_relasi[$nama_area])) {
+            $area_relasi[$nama_area] = [];
+        }
+        $area_relasi[$nama_area][] = [
+            'lokasi' => $nama_lok,
+            'gate'   => $nama_gate
+        ];
+    }
 
     if (!isset($gate_list[$id_area])) {
         $gate_list[$id_area] = [
             "gate_id"   => "G-" . str_pad($id_area, 3, "0", STR_PAD_LEFT),
-            "gate_nama" => $row['nama_gate'],
-            "area"      => $row['nama_area'],
-            "lokasi"    => $row['nama_lokasi'],
+            "gate_nama" => $nama_gate,
+            "area"      => $nama_area,
+            "lokasi"    => $nama_lok,
             "perangkat" => []
         ];
     }
@@ -146,6 +166,7 @@ while ($row = mysqli_fetch_assoc($res_gate)) {
                         <a href="daftarMitra.php">Mitra</a>
                         <a href="daftarPerangkat.php">Perangkat</a>
                         <a href="daftarVenue.php">Venue</a>
+                        <a href="daftarArea.php">Area</a>
                     </div>
                 </div>
 
@@ -268,13 +289,90 @@ while ($row = mysqli_fetch_assoc($res_gate)) {
             element.parentElement.classList.toggle('active');
         }
 
-        const gateGrid = document.getElementById("gateGrid");
+        const areaRelasi  = <?= json_encode($area_relasi); ?>;
+        const semuaLokasi = <?= json_encode($opt_lokasi); ?>;
+        const semuaGate   = <?= json_encode($opt_gate); ?>;
+
+        const selArea   = document.getElementById("filterArea");
+        const selLokasi = document.getElementById("filterLokasi");
+        const selGate   = document.getElementById("filterGate");
+        const gateGrid  = document.getElementById("gateGrid");
+
+        function isiSelect(selectEl, items, defaultText) {
+            selectEl.innerHTML = "";
+            const optDefault = document.createElement("option");
+            optDefault.value = "";
+            optDefault.textContent = defaultText;
+            selectEl.appendChild(optDefault);
+
+            items.forEach(val => {
+                const opt = document.createElement("option");
+                opt.value = val;
+                opt.textContent = val;
+                selectEl.appendChild(opt);
+            });
+
+            selectEl.value = "";
+        }
+
+        function sinkronkanLokasiDanGate() {
+            const areaVal = selArea.value;
+
+            if (!areaVal) {
+                isiSelect(selLokasi, semuaLokasi, "Pilih lokasi");
+                isiSelect(selGate, semuaGate, "Pilih gate");
+                return;
+            }
+
+            const pairs = areaRelasi[areaVal] || [];
+            const lokasiUnik = [...new Set(pairs.map(p => p.lokasi).filter(Boolean))];
+            isiSelect(selLokasi, lokasiUnik, "Pilih lokasi");
+
+            const gateUnik = [...new Set(pairs.map(p => p.gate).filter(Boolean))];
+            isiSelect(selGate, gateUnik, "Pilih gate");
+        }
+
+        function sinkronkanGateDariLokasi() {
+            const areaVal = selArea.value;
+            const lokVal  = selLokasi.value;
+
+            if (!areaVal) {
+                const gateDariLok = lokVal
+                    ? [...new Set(
+                        Object.values(areaRelasi)
+                            .flat()
+                            .filter(p => p.lokasi === lokVal)
+                            .map(p => p.gate)
+                            .filter(Boolean)
+                    )]
+                    : semuaGate;
+                isiSelect(selGate, gateDariLok, "Pilih gate");
+                return;
+            }
+
+            const pairs = areaRelasi[areaVal] || [];
+            const gateUnik = [...new Set(
+                pairs
+                    .filter(p => !lokVal || p.lokasi === lokVal)
+                    .map(p => p.gate)
+                    .filter(Boolean)
+            )];
+            isiSelect(selGate, gateUnik, "Pilih gate");
+        }
+
+        selArea.addEventListener("change", function () {
+            sinkronkanLokasiDanGate();
+        });
+
+        selLokasi.addEventListener("change", function () {
+            sinkronkanGateDariLokasi();
+        });
 
         function applyAreaFilter() {
             gateGrid.style.display = "grid";
-            const areaVal = document.getElementById("filterArea").value;
-            const lokasiVal = document.getElementById("filterLokasi").value;
-            const gateVal = document.getElementById("filterGate").value;
+            const areaVal = selArea.value;
+            const lokasiVal = selLokasi.value;
+            const gateVal = selGate.value;
             const cards = document.querySelectorAll(".gate-card-box");
 
             cards.forEach(card => {
@@ -295,9 +393,9 @@ while ($row = mysqli_fetch_assoc($res_gate)) {
         }
 
         function resetAreaFilter() {
-            document.getElementById("filterArea").value = "";
-            document.getElementById("filterLokasi").value = "";
-            document.getElementById("filterGate").value = "";
+            selArea.value = "";
+            isiSelect(selLokasi, semuaLokasi, "Pilih lokasi");
+            isiSelect(selGate, semuaGate, "Pilih gate");
             document.getElementById("areaSearchInput").value = "";
             gateGrid.style.display = "none";
         }

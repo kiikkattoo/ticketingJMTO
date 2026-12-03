@@ -55,41 +55,63 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if ($kode_mitra === '' || $nama_tema === '') {
         $pesan_error = 'Nama Mitra dan Nama Venue wajib diisi.';
     } else {
-        $logo_final = $_POST['logo_existing'] ?? '';
-        
-        // Handle upload logo baru jika ada
-        if (!empty($_FILES['logo_portal']['name']) && $_FILES['logo_portal']['error'] === UPLOAD_ERR_OK) {
-            $upload_dir = '../img/venue/';
-            if (!is_dir($upload_dir)) {
-                mkdir($upload_dir, 0777, true);
-            }
-            $ext = strtolower(pathinfo($_FILES['logo_portal']['name'], PATHINFO_EXTENSION));
-            if (in_array($ext, ['png', 'jpg', 'jpeg', 'webp', 'svg'])) {
-                $new_name = 'logo_' . strtolower($kode_mitra) . '_' . time() . '.' . $ext;
-                if (move_uploaded_file($_FILES['logo_portal']['tmp_name'], $upload_dir . $new_name)) {
-                    $logo_final = 'img/venue/' . $new_name;
+        // Cek apakah kode_mitra sudah dipakai tema/venue lain
+        $cek_dup = mysqli_query(
+            $conn,
+            "SELECT id_tema FROM tema_venue WHERE kode_mitra = '$kode_mitra' AND id_tema != $id_edit LIMIT 1"
+        );
+
+        if ($cek_dup && mysqli_num_rows($cek_dup) > 0) {
+            $pesan_error = "Kode mitra '{$kode_mitra}' sudah digunakan pada data venue lain. Pilih mitra lain atau hapus index UNIQUE pada kolom kode_mitra jika diperbolehkan ganda.";
+        } else {
+            $logo_final = $_POST['logo_existing'] ?? '';
+
+            // Handle upload logo baru jika ada
+            if (!empty($_FILES['logo_portal']['name']) && $_FILES['logo_portal']['error'] === UPLOAD_ERR_OK) {
+                $upload_dir = '../img/venue/';
+                if (!is_dir($upload_dir)) {
+                    mkdir($upload_dir, 0777, true);
+                }
+                $ext = strtolower(pathinfo($_FILES['logo_portal']['name'], PATHINFO_EXTENSION));
+                if (in_array($ext, ['png', 'jpg', 'jpeg', 'webp', 'svg'])) {
+                    $safe_kode = preg_replace('/[^a-z0-9_-]/', '_', strtolower($kode_mitra));
+                    $new_name = 'logo_' . $safe_kode . '_' . time() . '.' . $ext;
+                    if (move_uploaded_file($_FILES['logo_portal']['tmp_name'], $upload_dir . $new_name)) {
+                        $logo_final = 'img/venue/' . $new_name;
+                    }
                 }
             }
-        }
 
-        $logo_esc = mysqli_real_escape_string($conn, $logo_final);
+            $logo_esc = mysqli_real_escape_string($conn, $logo_final);
 
-        $sql_update = "UPDATE tema_venue SET
-                        kode_mitra   = '$kode_mitra',
-                        nama_tema    = '$nama_tema',
-                        logo_portal  = '$logo_esc',
-                        warna_primer = '$warna_primer',
-                        warna_aksen  = '$warna_aksen',
-                        warna_bg     = '$warna_bg'
-                     WHERE id_tema = $id_edit";
+            $sql_update = "UPDATE tema_venue SET
+                            kode_mitra   = '$kode_mitra',
+                            nama_tema    = '$nama_tema',
+                            logo_portal  = '$logo_esc',
+                            warna_primer = '$warna_primer',
+                            warna_aksen  = '$warna_aksen',
+                            warna_bg     = '$warna_bg'
+                         WHERE id_tema = $id_edit";
 
-        if (mysqli_query($conn, $sql_update)) {
-            header("Location: daftarVenue.php?status=updated");
-            exit();
-        } else {
-            $pesan_error = 'Gagal memperbarui data: ' . mysqli_error($conn);
+            try {
+                if (mysqli_query($conn, $sql_update)) {
+                    header("Location: daftarVenue.php?status=updated");
+                    exit();
+                } else {
+                    $pesan_error = 'Gagal memperbarui data: ' . mysqli_error($conn);
+                }
+            } catch (mysqli_sql_exception $e) {
+                $pesan_error = 'Gagal memperbarui data: ' . $e->getMessage();
+            }
         }
     }
+
+    // Pertahankan input terbaru di form jika ada error
+    $data_form['kode_mitra']   = $_POST['kode_mitra'] ?? $data_form['kode_mitra'];
+    $data_form['nama_tema']    = $_POST['nama_tema'] ?? $data_form['nama_tema'];
+    $data_form['warna_primer'] = $_POST['warna_primer'] ?? $data_form['warna_primer'];
+    $data_form['warna_aksen']  = $_POST['warna_aksen'] ?? $data_form['warna_aksen'];
+    $data_form['warna_bg']     = $_POST['warna_bg'] ?? $data_form['warna_bg'];
 }
 ?>
 <!DOCTYPE html>

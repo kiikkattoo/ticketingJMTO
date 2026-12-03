@@ -132,10 +132,48 @@ if ($res_channel) {
 }
 
 // =========================================================
-// 4. DATA DROPDOWN FILTER
+// 4. DATA DROPDOWN FILTER & RELASI BERTINGKAT
 // =========================================================
-$q_mitra = mysqli_query($conn, "SELECT `$col_mitra_pk` AS kode_mitra, `$col_mitra_nama` AS nama_mitra FROM mitra ORDER BY `$col_mitra_nama` ASC");
-$q_area  = mysqli_query($conn, "SELECT `$col_area_pk` AS kode_area, `$col_area_nama` AS nama_area FROM area_lokasi ORDER BY `$col_area_nama` ASC");
+$mitra_list = [];
+$q_mitra = mysqli_query($conn, "SELECT DISTINCT `$col_mitra_pk` AS kode_mitra, `$col_mitra_nama` AS nama_mitra, COALESCE(`$col_mitra_kat`, '') AS kategori_mitra FROM mitra ORDER BY `$col_mitra_nama` ASC");
+if ($q_mitra) {
+    while ($m = mysqli_fetch_assoc($q_mitra)) {
+        $mitra_list[] = [
+            'kode'     => (string)$m['kode_mitra'],
+            'nama'     => (string)$m['nama_mitra'],
+            'kategori' => trim((string)$m['kategori_mitra']),
+        ];
+    }
+}
+
+$area_list = [];
+$relasi_mitra_area = [];
+$q_area = mysqli_query($conn, "SELECT DISTINCT
+                                  a.`$col_area_pk` AS kode_area,
+                                  a.`$col_area_nama` AS nama_area,
+                                  COALESCE(a.`$col_area_mitra`, '') AS kode_mitra,
+                                  COALESCE(m.`$col_mitra_kat`, '') AS kategori_mitra
+                              FROM area_lokasi a
+                              LEFT JOIN mitra m ON a.`$col_area_mitra` = m.`$col_mitra_pk`
+                              ORDER BY a.`$col_area_nama` ASC");
+if ($q_area) {
+    while ($a = mysqli_fetch_assoc($q_area)) {
+        $ka = (string)$a['kode_area'];
+        $na = (string)$a['nama_area'];
+        $km = trim((string)$a['kode_mitra']);
+        $kt = trim((string)$a['kategori_mitra']);
+
+        if ($ka !== '' && !isset($area_list[$ka])) {
+            $area_list[$ka] = $na;
+        }
+        $relasi_mitra_area[] = [
+            'kode_area' => $ka,
+            'nama_area' => $na,
+            'kode_mitra'=> $km,
+            'kategori'  => $kt,
+        ];
+    }
+}
 ?>
 <!DOCTYPE html>
 <html lang="id">
@@ -558,6 +596,7 @@ html, body {
                 <a href="daftarMitra.php">Mitra</a>
                 <a href="daftarPerangkat.php">Perangkat</a>
                 <a href="daftarVenue.php">Venue</a>
+                <a href="daftarArea.php">Area</a>
             </div>
         </div>
         <a href="../logout.php" class="menu-item logout">
@@ -576,7 +615,7 @@ html, body {
         <div class="filter-grid">
             <div class="filter-group">
                 <label>Kategori Mitra</label>
-                <select name="kategori_mitra">
+                <select name="kategori_mitra" id="filterKategoriMitra">
                     <option value="">Semua Kategori Mitra</option>
                     <option value="Pariwisata" <?= $kategori_mitra === 'Pariwisata' ? 'selected' : '' ?>>Pariwisata</option>
                     <option value="Kawasan" <?= $kategori_mitra === 'Kawasan' ? 'selected' : '' ?>>Kawasan</option>
@@ -585,24 +624,24 @@ html, body {
             </div>
             <div class="filter-group">
                 <label>Mitra</label>
-                <select name="mitra">
+                <select name="mitra" id="filterMitra">
                     <option value="">Semua Mitra</option>
-                    <?php if ($q_mitra): while ($m = mysqli_fetch_assoc($q_mitra)): ?>
-                        <option value="<?= htmlspecialchars($m['kode_mitra']) ?>" <?= $kode_mitra === $m['kode_mitra'] ? 'selected' : '' ?>>
-                            <?= htmlspecialchars($m['nama_mitra']) ?>
+                    <?php foreach ($mitra_list as $m): ?>
+                        <option value="<?= htmlspecialchars($m['kode']) ?>" <?= $kode_mitra === $m['kode'] ? 'selected' : '' ?>>
+                            <?= htmlspecialchars($m['nama']) ?>
                         </option>
-                    <?php endwhile; endif; ?>
+                    <?php endforeach; ?>
                 </select>
             </div>
             <div class="filter-group">
                 <label>Area</label>
-                <select name="area">
+                <select name="area" id="filterArea">
                     <option value="">Semua Area</option>
-                    <?php if ($q_area): while ($a = mysqli_fetch_assoc($q_area)): ?>
-                        <option value="<?= htmlspecialchars($a['kode_area']) ?>" <?= $kode_area === $a['kode_area'] ? 'selected' : '' ?>>
-                            <?= htmlspecialchars($a['nama_area']) ?>
+                    <?php foreach ($area_list as $ka => $na): ?>
+                        <option value="<?= htmlspecialchars($ka) ?>" <?= $kode_area === $ka ? 'selected' : '' ?>>
+                            <?= htmlspecialchars($na) ?>
                         </option>
-                    <?php endwhile; endif; ?>
+                    <?php endforeach; ?>
                 </select>
             </div>
             <div class="filter-group">
@@ -760,6 +799,76 @@ function toggleDropdown(headerElement) {
     const parentGroup = headerElement.parentElement;
     parentGroup.classList.toggle('active');
 }
+
+// 1B. FILTER BERTINGKAT: KATEGORI MITRA -> MITRA -> AREA
+(function () {
+    const selKat   = document.getElementById('filterKategoriMitra');
+    const selMitra = document.getElementById('filterMitra');
+    const selArea  = document.getElementById('filterArea');
+    if (!selKat || !selMitra || !selArea) return;
+
+    const semuaMitra = <?= json_encode($mitra_list) ?>;
+    const relasiArea = <?= json_encode($relasi_mitra_area) ?>;
+    const semuaAreaMap = new Map(relasiArea.filter(r => r.kode_area).map(r => [r.kode_area, r.nama_area]));
+
+    function setOptions(selectEl, items, defaultText, selectedVal, emptyText = '') {
+        selectEl.innerHTML = '';
+        const ph = document.createElement('option');
+        ph.value = '';
+        ph.textContent = (items.length === 0 && emptyText) ? emptyText : defaultText;
+        selectEl.appendChild(ph);
+
+        items.forEach(it => {
+            const opt = document.createElement('option');
+            opt.value = it.value;
+            opt.textContent = it.label;
+            selectEl.appendChild(opt);
+        });
+
+        selectEl.value = items.some(it => it.value === selectedVal) ? selectedVal : '';
+    }
+
+    function syncFilter(resetArea = false) {
+        const kat = selKat.value;
+        const mitraCocok = semuaMitra.filter(m => !kat || m.kategori === kat);
+        setOptions(
+            selMitra,
+            mitraCocok.map(m => ({ value: m.kode, label: m.nama })),
+            'Semua Mitra',
+            selMitra.value,
+            'Tidak ada mitra di kategori ini'
+        );
+
+        const mtr = selMitra.value;
+        const areaCocok = relasiArea.filter(r => {
+            if (!r.kode_area) return false;
+            if (kat && r.kategori !== kat) return false;
+            if (mtr && r.kode_mitra !== mtr) return false;
+            return true;
+        });
+
+        const uniqueAreaMap = new Map();
+        if (!kat && !mtr) {
+            semuaAreaMap.forEach((nama, kode) => uniqueAreaMap.set(kode, nama));
+        } else {
+            areaCocok.forEach(r => uniqueAreaMap.set(r.kode_area, r.nama_area));
+        }
+
+        const targetArea = resetArea ? '' : selArea.value;
+        setOptions(
+            selArea,
+            Array.from(uniqueAreaMap.entries()).map(([value, label]) => ({ value, label })),
+            'Semua Area',
+            targetArea,
+            'Tidak ada area tersedia'
+        );
+    }
+
+    selKat.addEventListener('change', () => syncFilter(true));
+    selMitra.addEventListener('change', () => syncFilter(true));
+
+    syncFilter(false);
+})();
 
 // 2. DOUGHNUT CHART (PROPORSI STATUS)
 const statusData = [<?= $total_berhasil ?>, <?= $total_pending ?>, <?= $total_gagal ?>, <?= $total_refund ?>];

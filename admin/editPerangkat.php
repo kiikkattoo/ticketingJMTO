@@ -70,6 +70,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
                         <a href="daftarMitra.php">Mitra</a>
                         <a href="daftarPerangkat.php" class="sub-active">Perangkat</a>
                         <a href="daftarVenue.php">Venue</a>
+                        <a href="daftarArea.php">Area</a>
                     </div>
                 </div>
                 <a href="../logout.php" class="menu-item logout"><i class="fa-solid fa-right-from-bracket icon"></i> Keluar</a>

@@ -81,6 +81,7 @@ $res_roles = mysqli_query($conn, "SELECT * FROM roles ORDER BY nama_role ASC");
 <a href="daftarMitra.php">Mitra</a>
 <a href="daftarPerangkat.php">Perangkat</a>
 <a href="daftarVenue.php">Venue</a>
+<a href="daftarArea.php">Area</a>
 </div>
 </div>
 <a href="../logout.php" class="menu-item logout"><i class="fa-solid fa-right-from-bracket icon"></i> Keluar</a>
