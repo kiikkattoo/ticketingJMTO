@@ -15,9 +15,39 @@ $query = "SELECT t.*, a.nama_area, a.nama_lokasi, a.nama_gate
           ORDER BY t.waktu_transaksi DESC";
 $result = mysqli_query($conn, $query);
 $transaksi_list = [];
+$area_options = [];
+$relasi_area_jenis = [];
+
 while ($row = mysqli_fetch_assoc($result)) {
     $transaksi_list[] = $row;
+
+    $namaArea = trim((string)($row['nama_area'] ?? ''));
+    $jenisTiket = trim((string)($row['jenis_tiket'] ?? ''));
+
+    if ($namaArea !== '' && !in_array($namaArea, $area_options, true)) {
+        $area_options[] = $namaArea;
+    }
+
+    $relasi_area_jenis[] = [
+        'area'  => $namaArea,
+        'jenis' => $jenisTiket,
+    ];
 }
+
+// Pastikan semua area aktif di area_lokasi juga ikut muncul di dropdown
+$res_area_all = mysqli_query($conn, "SELECT DISTINCT nama_area FROM area_lokasi WHERE nama_area IS NOT NULL AND nama_area <> '' ORDER BY nama_area ASC");
+if ($res_area_all) {
+    while ($aRow = mysqli_fetch_assoc($res_area_all)) {
+        $na = trim((string)$aRow['nama_area']);
+        if ($na !== '' && !in_array($na, $area_options, true)) {
+            $area_options[] = $na;
+        }
+    }
+}
+sort($area_options, SORT_NATURAL | SORT_FLAG_CASE);
+
+$jenis_options = array_values(array_unique(array_filter(array_column($relasi_area_jenis, 'jenis'))));
+sort($jenis_options, SORT_NATURAL | SORT_FLAG_CASE);
 
 // Helper untuk menyingkat string QR panjang menjadi MPOS...0052
 function formatShortQr($qrString) {
@@ -229,11 +259,9 @@ function formatShortQr($qrString) {
 <label>Area</label>
 <select id="filterArea">
 <option value="">Pilih area</option>
-<option value="TMII">TMII</option>
-<option value="Ancol">Ancol</option>
-<option value="Ragunan">Ragunan</option>
-<option value="Monas">Monas</option>
-<option value="Kota Tua">Kota Tua</option>
+<?php foreach ($area_options as $areaName): ?>
+<option value="<?= htmlspecialchars($areaName); ?>"><?= htmlspecialchars($areaName); ?></option>
+<?php endforeach; ?>
 </select>
 </div>
 <div class="filter-group">
@@ -250,11 +278,9 @@ function formatShortQr($qrString) {
 <label>Jenis Tiket</label>
 <select id="filterJenis">
 <option value="">Semua jenis tiket</option>
-<option value="Tiket Masuk Utama">Tiket Masuk Utama</option>
-<option value="Tiket Wahana">Tiket Wahana</option>
-<option value="Tiket Masuk">Tiket Masuk</option>
-<option value="Tiket Cawan">Tiket Cawan</option>
-<option value="Tiket Museum">Tiket Museum</option>
+<?php foreach ($jenis_options as $jenisName): ?>
+<option value="<?= htmlspecialchars($jenisName); ?>"><?= htmlspecialchars($jenisName); ?></option>
+<?php endforeach; ?>
 </select>
 </div>
 <div class="filter-buttons">
@@ -397,6 +423,42 @@ function closeMediaPreview() {
     document.getElementById('mediaModal').style.display = 'none';
 }
 
+const selArea = document.getElementById("filterArea");
+const selPenerbit = document.getElementById("filterPenerbit");
+const selJenis = document.getElementById("filterJenis");
+const semuaJenis = <?= json_encode($jenis_options); ?>;
+const relasiAreaJenis = <?= json_encode($relasi_area_jenis); ?>;
+
+function sinkronkanJenisTiket() {
+    const areaVal = selArea.value;
+    const jenisDipilih = selJenis.value;
+
+    const jenisCocok = areaVal
+        ? [...new Set(
+            relasiAreaJenis
+                .filter(r => r.area === areaVal && r.jenis !== '')
+                .map(r => r.jenis)
+        )].sort((a, b) => a.localeCompare(b, 'id', { sensitivity: 'base' }))
+        : semuaJenis;
+
+    selJenis.innerHTML = '';
+    const ph = document.createElement('option');
+    ph.value = '';
+    ph.textContent = (areaVal && jenisCocok.length === 0)
+        ? 'Tidak ada jenis tiket di area ini'
+        : 'Semua jenis tiket';
+    selJenis.appendChild(ph);
+
+    jenisCocok.forEach(j => {
+        const opt = document.createElement('option');
+        opt.value = j;
+        opt.textContent = j;
+        selJenis.appendChild(opt);
+    });
+
+    selJenis.value = jenisCocok.includes(jenisDipilih) ? jenisDipilih : '';
+}
+
 let currentPage = 1;
 let rowsPerPage = 10;
 const tbody = document.getElementById("tableBody");
@@ -404,16 +466,16 @@ const allRows = Array.from(tbody.getElementsByTagName("tr"));
 let filteredRows = [...allRows];
 
 function applyFilter() {
-    const areaVal = document.getElementById("filterArea").value;
-    const penerbitVal = document.getElementById("filterPenerbit").value;
-    const jenisVal = document.getElementById("filterJenis").value;
+    const areaVal = selArea.value.trim().toLowerCase();
+    const penerbitVal = selPenerbit.value.trim().toLowerCase();
+    const jenisVal = selJenis.value.trim().toLowerCase();
     const searchVal = document.getElementById("searchInput").value.toLowerCase();
 
     filteredRows = allRows.filter(row => {
         if (row.getElementsByTagName("td").length <= 1) return true;
-        const rowArea = row.getAttribute("data-area") || "";
-        const rowPenerbit = row.getAttribute("data-penerbit") || "";
-        const rowJenis = row.getAttribute("data-jenis") || "";
+        const rowArea = (row.getAttribute("data-area") || "").trim().toLowerCase();
+        const rowPenerbit = (row.getAttribute("data-penerbit") || "").trim().toLowerCase();
+        const rowJenis = (row.getAttribute("data-jenis") || "").trim().toLowerCase();
         const rowQrFull = (row.getAttribute("data-qrfull") || "").toLowerCase();
         const rowText = row.innerText.toLowerCase() + " " + rowQrFull;
 
@@ -429,10 +491,16 @@ function applyFilter() {
     renderTable();
 }
 
+selArea.addEventListener("change", function () {
+    sinkronkanJenisTiket();
+    applyFilter();
+});
+
 function resetFilter() {
-    document.getElementById("filterArea").value = "";
-    document.getElementById("filterPenerbit").value = "";
-    document.getElementById("filterJenis").value = "";
+    selArea.value = "";
+    selPenerbit.value = "";
+    sinkronkanJenisTiket();
+    selJenis.value = "";
     document.getElementById("searchInput").value = "";
     filteredRows = [...allRows];
     currentPage = 1;
@@ -567,6 +635,7 @@ function exportToExcel() {
     XLSX.writeFile(wb, `Daftar_Transaksi_JMTO_${today}.xlsx`);
 }
 
+sinkronkanJenisTiket();
 renderTable();
 </script>
 </body>

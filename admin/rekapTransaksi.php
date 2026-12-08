@@ -667,7 +667,6 @@ updateTotals();
             } else {
                 end = date;
             }
-            popup.classList.remove('open');
         }
         hidStart.value = start ? toYMD(start) : '';
         hidEnd.value = end ? toYMD(end) : '';
